@@ -1,0 +1,9 @@
+Extension: three new built-ins for animated drawings, plus a LiveLine shape they use for motion.
+
+1. Stroke lettering. The built-in text(origin, height, codes, time) writes a word one stroke at a time. Each character code (72 is H, 73 is I) is looked up in a glyph table of straight segments, scaled to the requested height, and placed left to right from origin. Each stroke takes two tenths of a second, so the animation writes the word rather than stamping it. Unknown codes leave a gap.
+
+2. Morphing. The built-in morph(before, after, start, end) returns the frames of one drawing turning into another between start and end. Paths pair up by position, and each pair's endpoints move in twelve steps. A before path with no partner shrinks to its midpoint and vanishes. An after path with no partner grows out of its midpoint. Paired paths hold still until start and end as their after line.
+
+3. Collapse. The built-in fall(paths, ground, start) holds each path until start, or until it has finished drawing if that is later. Then it drops straight down, speeding up, until its lowest end rests on ground.
+
+LiveLine(start, end) is a new shape that is drawn in full, not revealed, only while its Path's times are open, and then disappears. Morph and fall use it for motion, and every Line stays as before. Point, Line, and Path are unchanged. Morph and fall take plain Lines, since they reshape static drawings. A held path appears in full at its start time rather than being drawn stroke by stroke.
