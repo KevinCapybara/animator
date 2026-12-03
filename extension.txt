@@ -5,24 +5,34 @@ and end are times in tenths of a second. The
 result is another list of paths, so it can be
 joined to the rest of a drawing with list.append and
 played on the ordinary clock. Paths pair up by their
-position in the two lists. Each matched pair holds still
-until start, drawn in full as the before line. Between
-start and end, both endpoints move in twelve equal steps
-from the before line to the after line. Each step
+position in the two lists. A matched path whose own
+start time is earlier than the morph is held until
+start, drawn in full as the before line. Between
+start and end, both endpoints move in twelve steps
+from the before line to the after line. Those moving
+frames keep the before line's thickness. Each step
 is a LiveLine that appears only during that step and
 then disappears, so the segment looks as if it is
 sliding. At end, the path settles as an ordinary Line
-in the after position and stays on the canvas. When
-the lists have different lengths, nothing pops in or out.
-A before path with no partner shrinks to its midpoint
-across the same window and then vanishes. An after path
-with no partner grows out of its midpoint into the
-finished line and then stays. Morph accepts only Lines. A
-LiveLine is rejected, because morph reshapes a finished drawing rather
-than a path that is already moving. Point, Line, and
-Path are unchanged. The same frames run the shape slider
-when a drawing defines morph_stages. That function returns one drawing
-per stage, numbered from 1. Dragging the slider shows the
-stage under the thumb without playing the change. Releasing it
-morphs from the stage that was showing to the stage
-the thumb lands on, forward or backward, over two seconds.
+in the after position, at the after line's thickness,
+and stays on the canvas. When the lists have different
+lengths, nothing pops in or out. A before path with
+no partner holds until start, shrinks to its midpoint
+across the same window, and then vanishes. An after
+path with no partner grows out of its midpoint into
+the finished line and then stays. Morph accepts only
+Lines. A LiveLine is rejected, because morph reshapes
+a finished drawing rather than a path that is already
+moving. Point, Line, and Path are unchanged. LiveLine
+is the extra shape those moving frames use. The same
+frames run the shape slider when a drawing defines
+morph_stages. That function returns one drawing per
+stage, numbered from 1, and the slider runs from 1
+to that count. While the thumb is moving, the canvas
+stays on the stage already showing. Releasing it
+morphs from that stage to the stage the thumb lands
+on, forward or backward, over two seconds, and the
+clock starts over. Letting go on the same stage leaves
+the picture as it is. The starter library has four
+drawings that use this: stages, faces, christmas_tree,
+and fish.
