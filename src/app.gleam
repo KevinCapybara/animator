@@ -190,18 +190,13 @@ fn include_examples(
   list.fold(examples.all, drawings, fn(drawings, example) {
     let #(name, source) = example
     case list.key_find(drawings, name) {
-      // faces gained expressions after it was first saved. A copy that does
-      // not have them yet is still the built-in, so bring it up to date.
+      // A saved drawing, including an edit of a built-in, comes back as stored.
       Ok(saved) ->
-        case name == "faces" && !string.contains(saved, "fn sleepy()") {
+        // stages used to run square, diamond, cross. A saved copy that
+        // still has the diamond is that built-in, so replace it.
+        case name == "stages" && string.contains(saved, "fn diamond()") {
           True -> remember(drawings, name, source)
-          False ->
-            // stages used to run square, diamond, cross. A saved copy that
-            // still has the diamond is that built-in, so replace it.
-            case name == "stages" && string.contains(saved, "fn diamond()") {
-              True -> remember(drawings, name, source)
-              False -> drawings
-            }
+          False -> drawings
         }
       Error(_) -> list.append(drawings, [#(name, source)])
     }
