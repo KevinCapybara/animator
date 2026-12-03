@@ -67,7 +67,14 @@ type RefEntry {
 
 fn inputs() -> List(RefEntry) {
   [
-    RefEntry("shape_slider: Int", "the shape slider value, in [0, 100]"),
+    RefEntry(
+      "shape_slider: Int",
+      "the shape slider value, in [0, 100], unless morph_stages is defined",
+    ),
+    RefEntry(
+      "morph_stages() -> List(List(Path))",
+      "optional. Each drawing is one stage of the shape slider, numbered from 1. The slider then has that many positions, and releasing it morphs from the stage you were on to the one you land on, forward or back",
+    ),
   ]
 }
 
@@ -89,16 +96,8 @@ fn functions() -> List(RefEntry) {
       "draws a shape between times `start` and `end`, in 1/10 s (end <= start draws it instantly)",
     ),
     RefEntry(
-      "text(origin: Point, height: Int, codes: List(Int), time: Int) -> List(Path)",
-      "letters for the character codes (72, 73 spell HI), written one stroke at a time from `time`",
-    ),
-    RefEntry(
       "morph(before: List(Path), after: List(Path), start: Int, end: Int) -> List(Path)",
       "turns the paths in `before` into those in `after`, paired by position, between `start` and `end`",
-    ),
-    RefEntry(
-      "fall(paths: List(Path), ground: Int, start: Int) -> List(Path)",
-      "drops the paths from time `start` until they rest on `ground`",
     ),
   ]
 }

@@ -18,7 +18,6 @@ import gleam/float
 import gleam/int
 import gleam/list
 import gleam/result
-import glyphs
 import limits
 import mutable_dict
 
@@ -283,26 +282,15 @@ fn value_equal_lists(
   }
 }
 
-// ── Drawing built-ins: text, morph, and fall ──────────────────────────────────
+// ── Drawing built-in: morph ───────────────────────────────────────────────────
 //
-// Each returns a List of Paths, so it combines with the rest of a drawing using
+// morph returns a List of Paths, so it combines with the rest of a drawing using
 // list.append. Times are in tenths of a second, as in Path. A shape that should
 // stay is a Line. A shape that should show only for a while is a LiveLine (see
-// shape.gleam), which is how morph and fall make motion.
-
-// The thickness of every stroke the drawing built-ins make.
-const stroke_width = 3
-
-// How long each stroke of a word takes to be written, in tenths of a second.
-const letter_time = 2
+// shape.gleam), which is how morph makes motion.
 
 // How many frames morph makes from one drawing to the other.
 const morph_steps = 12
-
-// How many frames a falling path makes, and how long each frame lasts.
-const fall_steps = 8
-
-const fall_step_time = 3
 
 // A segment's geometry and times, as the built-ins work on it before building
 // the Path value. start and end are the path's own times, not a reveal.
@@ -319,57 +307,7 @@ type Stroke {
 }
 
 fn drawing_builtins() -> List(#(String, Value)) {
-  [
-    builtin("text", 4, builtin_text),
-    builtin("morph", 4, builtin_morph),
-    builtin("fall", 3, builtin_fall),
-  ]
-}
-
-// text(origin: Point, height: Int, codes: List(Int), time: Int) -> List(Path)
-// Writes character codes left to right from time. Each letter is `height` tall,
-// with its baseline on the origin's y, and letters are spaced 4/5 of `height`
-// apart. Each stroke takes letter_time, one after another, so the word is written.
-fn builtin_text(args: List(Value)) -> Result(Value, EvalError) {
-  case args {
-    [origin, VInt(height), VList(values), VInt(time)] -> {
-      use #(ox, oy) <- result.try(read_point(origin))
-      use codes <- result.try(list.try_map(values, read_code))
-      let segments =
-        codes
-        |> list.index_map(fn(code, letter) {
-          list.map(glyphs.strokes(code), fn(seg) { #(letter, seg) })
-        })
-        |> list.flatten
-      let paths =
-        list.index_map(segments, fn(entry, n) {
-          let #(letter, #(gx1, gy1, gx2, gy2)) = entry
-          let left = ox + letter * height * 4 / 5
-          path_value(
-            "Line",
-            Stroke(
-              x1: left + gx1 * height / 100,
-              y1: oy + { gy1 - 100 } * height / 100,
-              x2: left + gx2 * height / 100,
-              y2: oy + { gy2 - 100 } * height / 100,
-              start: time + n * letter_time,
-              end: time + { n + 1 } * letter_time,
-              thickness: stroke_width,
-            ),
-          )
-        })
-      Ok(VList(paths))
-    }
-    _ ->
-      expects("text", "a Point, an Int, a list of character codes, and an Int")
-  }
-}
-
-fn read_code(v: Value) -> Result(Int, EvalError) {
-  case v {
-    VInt(code) -> Ok(code)
-    _ -> Error(TypeError("text expects a list of character codes"))
-  }
+  [builtin("morph", 4, builtin_morph)]
 }
 
 // morph(before: List(Path), after: List(Path), start: Int, end: Int)
@@ -379,6 +317,27 @@ fn read_code(v: Value) -> Result(Int, EvalError) {
 // path with no partner shrinks to its midpoint and vanishes. An `after` path
 // with no partner grows out of its midpoint. Every path holds still until start
 // and ends as its `after` line.
+//
+// The shape slider uses the same frames when a drawing defines morph_stages
+// and the user moves from one stage to another, including to a lower number.
+pub fn morph_values(
+  before: List(Value),
+  after: List(Value),
+  start: Int,
+  end: Int,
+) -> Result(List(Value), EvalError) {
+  use value <- result.try(builtin_morph([
+    VList(before),
+    VList(after),
+    VInt(start),
+    VInt(end),
+  ]))
+  case value {
+    VList(paths) -> Ok(paths)
+    _ -> Error(TypeError("morph did not return a list of paths"))
+  }
+}
+
 fn builtin_morph(args: List(Value)) -> Result(Value, EvalError) {
   case args {
     [VList(before), VList(after), VInt(start), VInt(end)] -> {
@@ -441,46 +400,6 @@ fn blend(from: Int, to: Int, k: Int, steps: Int) -> Int {
   sum / steps
 }
 
-// fall(paths: List(Path), ground: Int, start: Int) -> List(Path)
-// Each path holds still until start, or until it has finished drawing if that is
-// later. Then it drops straight down, speeding up, until its lowest end rests on
-// ground. The falling frames are LiveLines, and the path ends as a Line at rest.
-fn builtin_fall(args: List(Value)) -> Result(Value, EvalError) {
-  case args {
-    [VList(values), VInt(ground), VInt(start)] -> {
-      use strokes <- result.try(list.try_map(values, read_stroke))
-      Ok(VList(list.flat_map(strokes, fn(s) { fall_frames(s, ground, start) })))
-    }
-    _ -> expects("fall", "a list of Paths and two Ints")
-  }
-}
-
-fn fall_frames(s: Stroke, ground: Int, start: Int) -> List(Value) {
-  let drop_at = int.max(start, int.max(s.start, s.end))
-  let distance = int.max(ground - int.max(s.y1, s.y2), 0)
-  let frames =
-    list.map(upto(fall_steps), fn(k) {
-      // The drop grows with the square of the step, so it speeds up.
-      let offset = distance * k * k / { fall_steps * fall_steps }
-      path_value(
-        "LiveLine",
-        Stroke(
-          x1: s.x1,
-          y1: s.y1 + offset,
-          x2: s.x2,
-          y2: s.y2 + offset,
-          start: drop_at + k * fall_step_time,
-          end: drop_at + { k + 1 } * fall_step_time,
-          thickness: s.thickness,
-        ),
-      )
-    })
-  let rest = drop_at + fall_steps * fall_step_time
-  let landed =
-    Stroke(..s, y1: s.y1 + distance, y2: s.y2 + distance)
-  list.flatten([hold(s, drop_at), frames, [settle(landed, rest)]])
-}
-
 // The path as it stands until `until`: drawn in full from its own start, if that
 // comes before `until`. Nothing if it has not begun by then.
 fn hold(s: Stroke, until: Int) -> List(Value) {
@@ -503,8 +422,8 @@ fn midpoint(s: Stroke) -> Stroke {
   Stroke(..s, x1: x, y1: y, x2: x, y2: y)
 }
 
-// Reads a Path value. Its shape must be a Line: morph and fall reshape static
-// drawings, and a LiveLine is already a timed piece of motion.
+// Reads a Path value. Its shape must be a Line: morph reshapes a static
+// drawing, and a LiveLine is already a timed piece of motion.
 fn read_stroke(v: Value) -> Result(Stroke, EvalError) {
   case v {
     VData("Path", [shape, VInt(start), VInt(end), VInt(thickness)]) -> {

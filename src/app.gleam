@@ -5,11 +5,11 @@ import data
 import drawing
 import editor
 import errors
+import evaluator.{type GlobalFrame}
 import examples
 import gleam/float
 import gleam/int
 import gleam/list
-import gleam/result
 import gleam/string
 import lustre
 import lustre/attribute as attr
@@ -60,8 +60,18 @@ pub type Model {
     // Whether the code editor is shown.
     code_open: Bool,
     output: String,
-    // The Int passed to draw. Range [0, 100].
+    // The shape slider's thumb. For an ordinary drawing this is the Int passed
+    // to draw, in [0, 100]. For a morph_stages drawing it is the stage the
+    // thumb is on, counting from 1.
     shape_slider: Int,
+    // The stage currently drawn, counting from 1. A morph plays from here to
+    // shape_slider when the slider is released.
+    shown_stage: Int,
+    // True when the open drawing defines morph_stages. The shape slider then
+    // offers one number per stage instead of 0..100.
+    staged: Bool,
+    // How many stages the shape slider offers while staged. 0 otherwise.
+    stage_count: Int,
     // Animation rate passed to render.set_speed. Negative plays backward.
     speed: Float,
     // Named drawings, starting with the built-in examples. Each is a name and
@@ -84,6 +94,9 @@ pub type Model {
 pub type Msg {
   SetCode(String)
   SetShape(String)
+  // The shape slider was released. A morph_stages drawing morphs from the
+  // stage that was showing to this number.
+  CommitShape(String)
   SetSpeed(String)
   // A choice from the drawing menu, including the "new drawing" entry.
   SelectDrawing(String)
@@ -103,8 +116,21 @@ pub type Msg {
 
 pub fn init(_flags: Nil) -> #(Model, Effect(Msg)) {
   let library = case data.load_library() {
-    Ok(library) ->
-      data.Library(..library, drawings: include_examples(library.drawings))
+    Ok(library) -> {
+      let drawings = include_examples(without_retired(library.drawings))
+      let selected = case list.key_find(drawings, library.selected) {
+        Ok(_) -> library.selected
+        Error(_) ->
+          case drawings {
+            [#(name, _), ..] -> name
+            [] -> "drawing"
+          }
+      }
+      let library = data.Library(selected: selected, drawings: drawings)
+      // A library saved before these drawings were removed still has them.
+      data.save_library(library)
+      library
+    }
     // Nothing saved yet (or the saved text isn't a library): the built-in examples.
     Error(_) -> example_library()
   }
@@ -118,6 +144,9 @@ pub fn init(_flags: Nil) -> #(Model, Effect(Msg)) {
       code_open: True,
       output: "",
       shape_slider: 0,
+      shown_stage: 1,
+      staged: False,
+      stage_count: 0,
       speed: 1.0,
       drawings: library.drawings,
       selected: library.selected,
@@ -132,6 +161,25 @@ pub fn init(_flags: Nil) -> #(Model, Effect(Msg)) {
   )
 }
 
+// Built-in drawings that are no longer part of the starter library.
+const retired_drawings = [
+  "fan",
+  "square_spiral",
+  "string_art",
+  "tree",
+  "morph",
+  "house",
+  "comet",
+]
+
+fn without_retired(
+  drawings: List(#(String, String)),
+) -> List(#(String, String)) {
+  list.filter(drawings, fn(drawing) {
+    !list.contains(retired_drawings, drawing.0)
+  })
+}
+
 // Keep every built-in example in a library that was saved before it existed.
 // A drawing the user already has, including one they edited, is left as it is.
 fn include_examples(
@@ -140,7 +188,19 @@ fn include_examples(
   list.fold(examples.all, drawings, fn(drawings, example) {
     let #(name, source) = example
     case list.key_find(drawings, name) {
-      Ok(_) -> drawings
+      // faces gained expressions after it was first saved. A copy that does
+      // not have them yet is still the built-in, so bring it up to date.
+      Ok(saved) ->
+        case name == "faces" && !string.contains(saved, "fn sleepy()") {
+          True -> remember(drawings, name, source)
+          False ->
+            // stages used to run square, diamond, cross. A saved copy that
+            // still has the diamond is that built-in, so replace it.
+            case name == "stages" && string.contains(saved, "fn diamond()") {
+              True -> remember(drawings, name, source)
+              False -> drawings
+            }
+        }
       Error(_) -> list.append(drawings, [#(name, source)])
     }
   })
@@ -159,16 +219,10 @@ fn example_library() -> data.Library {
   data.Library(selected: selected, drawings: drawings)
 }
 
-// Parse and evaluate a draw function at the given shape-slider value, returning
-// the rendered paths on success, or a human-readable message on failure.
-fn run_source(shape_slider: Int, source: String) -> Result(List(Path), String) {
-  case parser.parse_program(source, builtins.global_frame()) {
-    Error(msg) -> Error(msg)
-    Ok(program) ->
-      drawing.try_draw(shape_slider, program)
-      // Convert Error(EvalError) to Error(String) with a useful error message.
-      |> result.map_error(errors.error_message)
-  }
+// Parse a drawing. Evaluation errors are reported by the caller, which chooses
+// whether to show one stage or morph between two.
+fn parse_source(source: String) -> Result(GlobalFrame, String) {
+  parser.parse_program(source, builtins.global_frame())
 }
 
 // ── Update ─────────────────────────────────────────────────────────────────────
@@ -241,11 +295,26 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
 
-    // Dragging the shape slider re-runs draw at the new value. The canvas keeps
-    // its clock, so a finished drawing stays finished and shows the new shape.
+    // An ordinary drawing is redrawn as the thumb moves, and the canvas keeps
+    // its clock. A morph_stages drawing waits until the slider is released, so
+    // a drag from 3 to 1 is one morph rather than a stop on 2.
     SetShape(text) ->
       case int.parse(text) {
-        Ok(n) -> apply_code(Model(..model, shape_slider: n), model.source, False)
+        Ok(n) ->
+          case model.staged {
+            True -> #(
+              Model(..model, shape_slider: clamp_stage(n, model.stage_count)),
+              effect.none(),
+            )
+            False ->
+              apply_code(Model(..model, shape_slider: n), model.source, False)
+          }
+        Error(_) -> #(model, effect.none())
+      }
+
+    CommitShape(text) ->
+      case int.parse(text) {
+        Ok(n) -> commit_shape(model, n)
         Error(_) -> #(model, effect.none())
       }
 
@@ -261,21 +330,114 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 }
 
 // Evaluate text at the model's shape_slider. restart is True for a code edit,
-// which plays the result from the beginning.
+// which plays the result from the beginning. A morph_stages drawing shows the
+// stage the slider is on, without playing a morph.
 fn apply_code(
   model: Model,
   text: String,
   restart: Bool,
 ) -> #(Model, Effect(Msg)) {
-  case run_source(model.shape_slider, text) {
-    Ok(paths) -> #(
-      Model(..model, output: "", source: text),
-      show_drawing(paths, restart),
-    )
-    Error(message) -> #(
-      Model(..model, output: message, source: text),
-      show_drawing([], restart),
-    )
+  case parse_source(text) {
+    Error(message) -> show_failure(model, text, message, restart)
+    Ok(program) ->
+      case drawing.try_picture(model.shape_slider, program) {
+        Error(err) ->
+          show_failure(model, text, errors.error_message(err), restart)
+        Ok(drawing.Drawn(paths)) -> #(
+          Model(
+            ..model,
+            output: "",
+            source: text,
+            staged: False,
+            stage_count: 0,
+          ),
+          show_drawing(paths, restart),
+        )
+        Ok(drawing.AtStage(count, stage, paths)) -> #(
+          Model(
+            ..model,
+            output: "",
+            source: text,
+            staged: True,
+            stage_count: count,
+            shape_slider: stage,
+            shown_stage: stage,
+          ),
+          show_drawing(paths, restart),
+        )
+      }
+  }
+}
+
+// Release of the shape slider. Ordinary drawings already redrew while the
+// thumb moved. A morph_stages drawing morphs from the stage that was on the
+// canvas to the number under the thumb, including a move to a lower number.
+fn commit_shape(model: Model, n: Int) -> #(Model, Effect(Msg)) {
+  case model.staged {
+    False -> #(model, effect.none())
+    True -> {
+      let n = clamp_stage(n, model.stage_count)
+      case n == model.shown_stage {
+        True -> #(Model(..model, shape_slider: n), effect.none())
+        False ->
+          case parse_source(model.source) {
+            Error(message) -> show_failure(model, model.source, message, True)
+            Ok(program) ->
+              case drawing.try_morph(model.shown_stage, n, program) {
+                Error(err) ->
+                  show_failure(model, model.source, errors.error_message(err), True)
+                Ok(drawing.AtStage(count, stage, paths)) -> #(
+                  Model(
+                    ..model,
+                    output: "",
+                    staged: True,
+                    stage_count: count,
+                    shape_slider: stage,
+                    shown_stage: stage,
+                  ),
+                  show_drawing(paths, True),
+                )
+                Ok(drawing.Drawn(paths)) -> #(
+                  Model(
+                    ..model,
+                    output: "",
+                    staged: False,
+                    stage_count: 0,
+                    shape_slider: n,
+                  ),
+                  show_drawing(paths, True),
+                )
+              }
+          }
+      }
+    }
+  }
+}
+
+fn show_failure(
+  model: Model,
+  text: String,
+  message: String,
+  restart: Bool,
+) -> #(Model, Effect(Msg)) {
+  #(
+    Model(..model, output: message, source: text),
+    show_drawing([], restart),
+  )
+}
+
+fn clamp_stage(stage: Int, count: Int) -> Int {
+  let count = case count < 1 {
+    True -> 1
+    False -> count
+  }
+  case stage < 1 {
+    True -> 1
+    False ->
+      case stage > count {
+        True -> count
+        False -> stage
+      }
   }
 }
 
@@ -507,11 +669,12 @@ fn view_controls(model: Model) -> Element(Msg) {
     view_slider(
       "Shape",
       int.to_string(model.shape_slider),
-      int.to_string(shape_min),
-      int.to_string(shape_max),
+      int.to_string(shape_min_of(model)),
+      int.to_string(shape_max_of(model)),
       "1",
       "shape-slider",
       SetShape,
+      CommitShape,
     ),
     view_slider(
       "Speed",
@@ -521,8 +684,25 @@ fn view_controls(model: Model) -> Element(Msg) {
       "0.1",
       "speed-slider",
       SetSpeed,
+      SetSpeed,
     ),
   ])
+}
+
+// A morph_stages drawing offers stage numbers 1, 2, 3, ... The ordinary
+// shape slider still runs from 0 to 100.
+fn shape_min_of(model: Model) -> Int {
+  case model.staged {
+    True -> 1
+    False -> shape_min
+  }
+}
+
+fn shape_max_of(model: Model) -> Int {
+  case model.staged && model.stage_count >= 1 {
+    True -> model.stage_count
+    False -> shape_max
+  }
 }
 
 fn view_slider(
@@ -533,6 +713,7 @@ fn view_slider(
   step: String,
   test_id: String,
   on_input: fn(String) -> Msg,
+  on_change: fn(String) -> Msg,
 ) -> Element(Msg) {
   html.label([attr.class("control")], [
     html.span([attr.class("control-label")], [html.text(label)]),
@@ -544,6 +725,7 @@ fn view_slider(
       attr.value(value),
       attr.attribute("data-test-id", test_id),
       event.on_input(on_input),
+      event.on_change(on_change),
     ]),
     html.span([attr.class("control-value")], [html.text(value)]),
   ])

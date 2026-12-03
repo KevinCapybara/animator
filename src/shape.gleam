@@ -13,7 +13,7 @@ pub type Shape {
   Line(start: Point, end: Point)
   // A line drawn in full (not revealed) only while its Path's window is open:
   // from its start time up to, but not including, its end time. After that it
-  // disappears. The built-ins morph, fall, and text use it for motion.
+  // disappears. The morph built-in uses it for motion.
   LiveLine(start: Point, end: Point)
 }
 
